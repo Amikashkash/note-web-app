@@ -180,3 +180,81 @@ describe('a slow read of the user document', () => {
     expect(useAuthStore.getState().user).toBeNull();
   });
 });
+
+describe('changing a setting (v1.44.3)', () => {
+  /** signed in on the no-cache fallback; the server answer is held back */
+  const onFallback = async () => {
+    const server = deferred<Snapshot>();
+    mocks.firestore.getDoc.mockReturnValue(server.promise);
+    mocks.upsertUserLookup.mockResolvedValue(undefined);
+    const session = await signIn();
+    await vi.advanceTimersByTimeAsync(session.USER_READ_TIMEOUT_MS);
+    expect(session.useAuthStore.getState().user?.settings).toEqual(DEFAULT_USER_SETTINGS);
+    return { ...session, server };
+  };
+
+  it('during the no-cache fallback, only the changed key is sent, not the other default settings', async () => {
+    mocks.firestore.updateDoc.mockResolvedValue(undefined);
+    const { useAuthStore } = await onFallback();
+
+    await useAuthStore.getState().updateSettings({ language: 'en' });
+
+    expect(mocks.firestore.updateDoc).toHaveBeenCalledTimes(1);
+    expect(mocks.firestore.updateDoc.mock.calls[0][1]).toEqual({ 'settings.language': 'en' });
+  });
+
+  it('a nested object is written key by key, so its other keys are not wiped', async () => {
+    mocks.firestore.getDoc.mockResolvedValue(snapshot(stored));
+    mocks.upsertUserLookup.mockResolvedValue(undefined);
+    mocks.firestore.updateDoc.mockResolvedValue(undefined);
+    const { useAuthStore } = await signIn();
+    await settle();
+
+    await useAuthStore.getState().updateSettings({ reminders: { sound: false } } as never);
+
+    expect(mocks.firestore.updateDoc.mock.calls[0][1]).toEqual({ 'settings.reminders.sound': false });
+  });
+
+  it('a setting changed before the late server answer survives it', async () => {
+    mocks.firestore.updateDoc.mockReturnValue(never());
+    const { useAuthStore, server } = await onFallback();
+
+    await useAuthStore.getState().updateSettings({ language: 'en' });
+    server.resolve(snapshot(stored));
+    await settle();
+
+    // the server's other settings, with the local change on top
+    expect(useAuthStore.getState().user?.settings).toEqual({ ...stored.settings, language: 'en' });
+  });
+
+  it('returns while the write is still pending, with the state already updated', async () => {
+    mocks.firestore.getDoc.mockResolvedValue(snapshot(stored));
+    mocks.upsertUserLookup.mockResolvedValue(undefined);
+    mocks.firestore.updateDoc.mockReturnValue(never());
+    const { useAuthStore } = await signIn();
+    await settle();
+
+    let returned = false;
+    void useAuthStore.getState().updateSettings({ theme: 'light' }).then(() => {
+      returned = true;
+    });
+    await settle();
+
+    expect(returned).toBe(true);
+    expect(useAuthStore.getState().user?.settings.theme).toBe('light');
+  });
+
+  it('a rejected write is logged and shown through the error state, without throwing', async () => {
+    mocks.firestore.getDoc.mockResolvedValue(snapshot(stored));
+    mocks.upsertUserLookup.mockResolvedValue(undefined);
+    mocks.firestore.updateDoc.mockRejectedValue(new Error('permission-denied'));
+    const { useAuthStore } = await signIn();
+    await settle();
+
+    await expect(useAuthStore.getState().updateSettings({ theme: 'light' })).resolves.toBeUndefined();
+    await settle();
+
+    expect(mocks.logger.error).toHaveBeenCalled();
+    expect(useAuthStore.getState().error).not.toBeNull();
+  });
+});

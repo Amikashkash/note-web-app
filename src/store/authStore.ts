@@ -138,6 +138,38 @@ const ensureUserDocument = async (
   return lateUser ?? fallback;
 };
 
+/**
+ * הגדרות שהשתנו מקומית מאז ההתחברות, בנתיבי שדות (`settings.theme`).
+ * תשובת שרת מאוחרת ממוזגת איתן ולא דורסת אותן. מתאפס בכל התחברות והתנתקות.
+ */
+let localSettingChanges: Record<string, unknown> = {};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** `{ reminders: { sound: false } }` → `{ 'settings.reminders.sound': false }`. מערך הוא ערך אחד */
+const settingsFieldPaths = (changes: object, prefix = 'settings'): Record<string, unknown> =>
+  Object.entries(changes).reduce<Record<string, unknown>>((paths, [key, value]) => {
+    if (value === undefined) return paths;
+    const path = `${prefix}.${key}`;
+    return isPlainObject(value) ? { ...paths, ...settingsFieldPaths(value, path) } : { ...paths, [path]: value };
+  }, {});
+
+/** ההגדרות עם השינויים (בנתיבי שדות) מעליהן. לא משנה את המקור. מסמך ישן בלי `settings` - מאובייקט ריק */
+const withFieldPaths = (settings: UserSettings | undefined, changes: Record<string, unknown>): UserSettings => {
+  const result = structuredClone(settings ?? {}) as Record<string, unknown>;
+  for (const [path, value] of Object.entries(changes)) {
+    const keys = path.split('.').slice(1);
+    let target = result;
+    for (const key of keys.slice(0, -1)) {
+      if (!isPlainObject(target[key])) target[key] = {};
+      target = target[key] as Record<string, unknown>;
+    }
+    target[keys[keys.length - 1]] = value;
+  }
+  return result as unknown as UserSettings;
+};
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   firebaseUser: null,
   user: null,
@@ -148,7 +180,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   setError: (error) => set({ error }),
 
   /**
-   * עדכון הגדרות משתמש
+   * עדכון הגדרות משתמש (v1.44.3).
+   *
+   * - **רק המפתחות שהשתנו**, בנתיבי שדות (`settings.theme`). כתיבה של כל
+   *   האובייקט הייתה דורסת בשרת את ההגדרות האמיתיות כשהמשתמש בזיכרון הוא
+   *   ברירת המחדל (`ensureUserDocument`, בלי cache). אובייקט פנימי נכתב
+   *   מפתח-מפתח, כדי שלא יימחקו המפתחות האחרים שלו.
+   * - **בלי לחכות לשרת**, מאותה סיבה כמו הכתיבות של ההתחברות: המצב מתעדכן
+   *   מיד, הכתיבה יוצאת ברקע, ושגיאה נרשמת ומוצגת דרך `error`.
+   * - המפתחות שהשתנו נזכרים עד ההתנתקות, כדי שתשובת שרת מאוחרת לא תדרוס אותם.
    */
   updateSettings: async (newSettings) => {
     const { user } = get();
@@ -156,16 +196,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       throw new Error('משתמש לא מחובר');
     }
 
-    const updatedSettings = { ...user.settings, ...newSettings };
+    const changes = settingsFieldPaths(newSettings);
+    if (Object.keys(changes).length === 0) return;
+    Object.assign(localSettingChanges, changes);
+    set({ user: { ...user, settings: withFieldPaths(user.settings, changes) } });
 
-    try {
-      await updateDoc(doc(db, 'users', user.uid), { settings: updatedSettings });
-      set({ user: { ...user, settings: updatedSettings } });
-    } catch (error) {
+    updateDoc(doc(db, 'users', user.uid), changes).catch((error: unknown) => {
       logger.error('Error updating settings:', error);
       set({ error: getErrorMessage(error) });
-      throw error;
-    }
+    });
   },
 
   /**
@@ -191,17 +230,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
         logger.debug('User signed out');
         authUser = null;
+        localSettingChanges = {};
         set({ firebaseUser: null, user: null, isLoading: false, error: null });
         return;
       }
 
       logger.debug('User signed in:', firebaseUser.uid);
       authUser = firebaseUser;
+      localSettingChanges = {};
 
       try {
         const user = await ensureUserDocument(firebaseUser, (lateUser) => {
           // תשובת השרת הגיעה אחרי שהמשכנו בלעדיה: רק אם זה עדיין אותו משתמש
-          if (get().firebaseUser?.uid === firebaseUser.uid) set({ user: lateUser });
+          // ההגדרות שהמשתמש שינה בינתיים נשארות (`updateSettings`)
+          if (get().firebaseUser?.uid === firebaseUser.uid) {
+            set({ user: { ...lateUser, settings: withFieldPaths(lateUser.settings, localSettingChanges) } });
+          }
         });
         // התנתק או התחלף בזמן הקריאה: המצב כבר של המאזין הבא
         if (authUser !== firebaseUser) return;
