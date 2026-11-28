@@ -20,6 +20,7 @@
  */
 
 import { Timestamp, type CollectionReference, type DocumentData, type Firestore } from 'firebase-admin/firestore';
+import { commitInChunks } from './chunks';
 
 export const VERSION_WINDOW_MS = 10 * 60 * 1000;
 export const MAX_VERSIONS_PER_NOTE = 50;
@@ -101,9 +102,10 @@ const trimVersions = async (versions: CollectionReference): Promise<void> => {
   if (count <= MAX_VERSIONS_PER_NOTE) return;
 
   const oldest = await versions.orderBy('capturedAt', 'asc').limit(count - MAX_VERSIONS_PER_NOTE).get();
-  const batch = versions.firestore.batch();
-  oldest.docs.forEach((doc) => batch.delete(doc.ref));
-  await batch.commit();
+  await commitInChunks(
+    versions.firestore,
+    oldest.docs.map((doc) => (batch) => batch.delete(doc.ref))
+  );
 };
 
 export const syncVersionsForNote = async (

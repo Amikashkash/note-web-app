@@ -5,19 +5,14 @@
  * (`src/sw.ts`, `kind: 'mcp_access_request'`). גרסה ישנה של האפליקציה
  * מתעלמת מ-push בלי `noteId`, כך שהיא פשוט לא תציג אותו.
  *
- * tokens מתים נמחקים, כמו ב-`sendDueReminders`.
+ * tokens מתים נמחקים, כמו ב-`sendDueReminders` (אותו `sendToTokens`).
  */
 
 import { getMessaging } from 'firebase-admin/messaging';
 import { logger } from 'firebase-functions';
 import type { AdminNotice } from './access';
 import type { OAuthStore } from './store';
-
-const DEAD_TOKEN_ERRORS = new Set([
-  'messaging/registration-token-not-registered',
-  'messaging/invalid-registration-token',
-  'messaging/invalid-argument',
-]);
+import { sendToTokens } from '../push';
 
 /** חוזה ה-payload מול `src/sw.ts`. כל הערכים מחרוזות (FCM) */
 export const accessRequestPayload = (notice: Pick<AdminNotice, 'name' | 'email'>): Record<string, string> => ({
@@ -36,19 +31,15 @@ export const createAdminNotifier =
       return;
     }
 
-    const response = await getMessaging().sendEachForMulticast({
-      tokens: tokens.map((entry) => entry.token),
-      data: accessRequestPayload(notice),
-      webpush: { headers: { TTL: '86400', Urgency: 'normal' } },
-    });
-
-    await Promise.all(
-      response.responses.map(async (result, index) => {
-        if (result.success) return;
-        const code = result.error?.code ?? 'unknown';
-        if (DEAD_TOKEN_ERRORS.has(code)) await store.deletePushToken(tokens[index].path).catch(() => undefined);
-        else logger.warn('access.push_failed', { code });
+    const result = await sendToTokens(tokens, (chunk) =>
+      getMessaging().sendEachForMulticast({
+        tokens: chunk,
+        data: accessRequestPayload(notice),
+        webpush: { headers: { TTL: '86400', Urgency: 'normal' } },
       })
     );
-    logger.info('access.request_notified', { devices: tokens.length, sent: response.successCount });
+
+    await Promise.all(result.dead.map((entry) => store.deletePushToken(entry.path).catch(() => undefined)));
+    for (const code of result.failures) logger.warn('access.push_failed', { code });
+    logger.info('access.request_notified', { devices: tokens.length, sent: result.successCount });
   };

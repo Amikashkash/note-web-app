@@ -11,10 +11,11 @@
  * עם עריכה של המשתמש באותו רגע.
  */
 
-import { FieldValue, Timestamp, type DocumentData, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentData, type Firestore, type WriteBatch } from 'firebase-admin/firestore';
 import { localDateTimeToDate } from './timezone';
 import { isRepeatRule, nextOccurrence, type RepeatRule } from './recurrence';
 import { seriesBase } from './recurringTasks';
+import { commitInChunks, truncate } from './chunks';
 
 /** אורך מקסימלי לגוף ההתראה - payload של FCM מוגבל ל-4KB */
 export const BODY_PREVIEW_LENGTH = 200;
@@ -51,12 +52,35 @@ interface DesiredReminder {
  */
 const reminderDocId = (noteId: string, itemId: string): string => `${noteId}__${itemId}`;
 
+/** אורך מקסימלי למזהה משימה. המזהים של האפליקציה ושל Claude קצרים בהרבה */
+const MAX_ITEM_ID_LENGTH = 128;
+
+/**
+ * מזהה המשימה שמותר לבנות ממנו מסמך תזכורת, או `null` לדילוג (v1.44.4).
+ * חסר או ריק: המזהה לפי מיקום, כמו בלקוח. אחרת רק מחרוזת קצרה בלי `/`,
+ * ולא `.` או `..`: אלה היו הופכים את מזהה המסמך לנתיב.
+ */
+const safeItemId = (id: unknown, index: number): string | null => {
+  if (id === undefined || id === null || id === '') return `item-${index}`;
+  if (typeof id !== 'string') return null;
+  if (id.length > MAX_ITEM_ID_LENGTH || id.includes('/') || id === '.' || id === '..') return null;
+  return id;
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** שם הפתק לתזכורת, מקוצר: הוא עובר כמו שהוא ל-payload של ה-push (4KB) */
+const noteTitleOf = (note: DocumentData): string =>
+  truncate(typeof note.title === 'string' && note.title !== '' ? note.title : 'תזכורת', BODY_PREVIEW_LENGTH);
+
 const parseChecklistItems = (content: unknown): ChecklistItem[] => {
   if (typeof content !== 'string' || content.trim() === '') return [];
 
   try {
     const parsed = JSON.parse(content);
-    return Array.isArray(parsed) ? (parsed as ChecklistItem[]) : [];
+    // רק אובייקטים: `null` או מספר ברשימה היו מפילים את כל הסנכרון
+    return Array.isArray(parsed) ? (parsed.filter(isObject) as ChecklistItem[]) : [];
   } catch {
     // תוכן שאינו JSON תקין הוא פתק טקסט רגיל, לא שגיאה
     return [];
@@ -80,6 +104,7 @@ const computeDesiredReminders = (
 
   items.forEach((item, index) => {
     if (item.completed) return;
+    if (typeof item.dueDate !== 'string' || typeof item.dueTime !== 'string') return;
     if (!item.dueDate || !item.dueTime) return;
 
     const repeat = isRepeatRule(item.repeat) ? item.repeat : null;
@@ -96,14 +121,14 @@ const computeDesiredReminders = (
     if (!remindAt || remindAt.getTime() <= now) return;
 
     // מזהה נגזר-מיקום תואם את מה שהלקוח עושה כשפריט ישן חסר `id`
-    const itemId = item.id || `item-${index}`;
-    if (seen.has(itemId)) return;
+    const itemId = safeItemId(item.id, index);
+    if (itemId === null || seen.has(itemId)) return;
     seen.add(itemId);
 
     desired.push({
       docId: reminderDocId(noteId, itemId),
       itemId,
-      itemText: (item.text || '').slice(0, BODY_PREVIEW_LENGTH),
+      itemText: truncate(typeof item.text === 'string' ? item.text : '', BODY_PREVIEW_LENGTH),
       remindAt: Timestamp.fromDate(remindAt),
       repeat,
       baseDate,
@@ -137,7 +162,7 @@ export const syncRemindersForNote = async (
     ? computeDesiredReminders(noteId, parseChecklistItems(note.content), now)
     : [];
 
-  const batch = db.batch();
+  const ops: ((batch: WriteBatch) => void)[] = [];
   const desiredIds = new Set(desired.map((reminder) => reminder.docId));
 
   for (const reminder of desired) {
@@ -154,35 +179,34 @@ export const syncRemindersForNote = async (
     // ומייצרת התראה חוזרת בכל שמירה של הפתק.
     if (!remindAtChanged && !repeatChanged) continue;
 
-    batch.set(
-      db.collection('reminders').doc(reminder.docId),
-      {
-        userId: note!.userId ?? '',
-        noteId,
-        itemId: reminder.itemId,
-        categoryId: note!.categoryId ?? '',
-        noteTitle: (note!.title as string) || 'תזכורת',
-        itemText: reminder.itemText,
-        remindAt: reminder.remindAt,
-        repeat: reminder.repeat,
-        baseDate: reminder.baseDate,
-        baseTime: reminder.baseTime,
-        // מועד חדש מחמש מחדש, גם אם התזכורת הקודמת כבר נשלחה
-        sent: false,
-        sentAt: null,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const ref = db.collection('reminders').doc(reminder.docId);
+    const data = {
+      userId: note!.userId ?? '',
+      noteId,
+      itemId: reminder.itemId,
+      categoryId: note!.categoryId ?? '',
+      noteTitle: noteTitleOf(note!),
+      itemText: reminder.itemText,
+      remindAt: reminder.remindAt,
+      repeat: reminder.repeat,
+      baseDate: reminder.baseDate,
+      baseTime: reminder.baseTime,
+      // מועד חדש מחמש מחדש, גם אם התזכורת הקודמת כבר נשלחה
+      sent: false,
+      sentAt: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+    ops.push((batch) => batch.set(ref, data, { merge: true }));
   }
 
   for (const [docId, doc] of existingById) {
     if (!desiredIds.has(docId)) {
-      batch.delete(doc.ref);
+      ops.push((batch) => batch.delete(doc.ref));
     }
   }
 
-  await batch.commit();
+  // סנכרון חוזר בכל כתיבה, ולכן batch-ים נפרדים בטוחים
+  await commitInChunks(db, ops);
 };
 
 // ==================== מתי צריך לסנכרן ====================

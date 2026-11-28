@@ -18,6 +18,16 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: '1.44.4',
+    date: 'נובמבר 2026',
+    changes: [
+      {
+        type: 'fix',
+        description: 'התזכורות אמינות יותר: תקלה בשליחה אחת לא מנתקת את המכשירים מהתראות',
+      },
+    ],
+  },
+  {
     version: '1.44.3',
     date: 'נובמבר 2026',
     changes: [
