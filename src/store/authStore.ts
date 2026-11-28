@@ -8,7 +8,15 @@
 
 import { create } from 'zustand';
 import { User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  getDocFromCache,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  type DocumentSnapshot,
+} from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { onAuthChange } from '@/services/firebase/auth';
 import { upsertUserLookup } from '@/services/api/users';
@@ -33,39 +41,101 @@ interface AuthState {
 /** המאזין הפעיל למצב האימות - יחיד לכל אורך חיי האפליקציה */
 let authUnsubscribe: (() => void) | null = null;
 
+/** המשתמש האחרון שהמאזין קיבל: קריאה איטית של משתמש קודם לא דורסת אותו */
+let authUser: FirebaseUser | null = null;
+
 /**
- * מוודא שקיים מסמך משתמש ב-Firestore ומחזיר את נתוניו.
- * זו הנקודה היחידה שיוצרת מסמך משתמש - בהרשמה, בהתחברות עם Google
- * ובכל התחברות של משתמש קיים.
+ * כמה מחכים לקריאת מסמך המשתמש מהשרת לפני שממשיכים בלעדיה (v1.44.3).
+ * ברשת חלשה `getDoc` יכול להתעכב הרבה לפני שהוא נופל ל-cache, וכל הזמן
+ * הזה האפליקציה על "טוען...".
  */
-const ensureUserDocument = async (firebaseUser: FirebaseUser): Promise<User> => {
-  const userRef = doc(db, 'users', firebaseUser.uid);
-  const snapshot = await getDoc(userRef);
+export const USER_READ_TIMEOUT_MS = 5000;
 
-  const email = firebaseUser.email ?? '';
-  const displayName = firebaseUser.displayName ?? '';
+const TIMED_OUT = Symbol('timed out');
 
-  if (snapshot.exists()) {
-    // מרעננים את רשומת החיפוש גם למשתמשים ותיקים, כדי שיהיו ניתנים לשיתוף
-    await upsertUserLookup(firebaseUser.uid, email, displayName);
-    return snapshot.data() as User;
-  }
-
-  logger.debug('Creating user document for', firebaseUser.uid);
-
-  const userData: Omit<User, 'createdAt'> = {
+/** המשתמש מתוך ההתחברות עצמה, עם הגדרות ברירת המחדל. `createdAt` נקבע בשרת */
+const userFromSignIn = (firebaseUser: FirebaseUser): User =>
+  ({
     uid: firebaseUser.uid,
-    email,
-    displayName,
+    email: firebaseUser.email ?? '',
+    displayName: firebaseUser.displayName ?? '',
     photoURL: firebaseUser.photoURL,
     settings: DEFAULT_USER_SETTINGS,
-  };
+  }) as User;
 
-  await setDoc(userRef, { ...userData, createdAt: serverTimestamp() });
-  await upsertUserLookup(firebaseUser.uid, email, displayName);
+/**
+ * כתיבות של ההתחברות יוצאות בלי לחכות להן (v1.44.3): עם `persistentLocalCache`
+ * ה-promise של כתיבה מתממש רק כשהשרת מאשר, וברשת חלשה ההמתנה השאירה את
+ * האפליקציה על "טוען..." לתמיד. הכתיבה עצמה כבר במכשיר ותישלח כשתהיה רשת.
+ */
+const writeInBackground = (write: Promise<unknown>, what: string): void => {
+  write.catch((error: unknown) => logger.error(`Error writing ${what}:`, error));
+};
 
-  // `createdAt` נקבע בשרת; עד לרענון הבא נשתמש בערך המקומי
-  return userData as User;
+/**
+ * המשתמש מתשובת השרת. מסמך שלא קיים - נוצר (הרשמה, התחברות ראשונה עם Google).
+ * רשומת החיפוש מתרעננת בכל התחברות, כדי שגם משתמשים ותיקים יהיו ניתנים לשיתוף.
+ */
+const userFromServer = (firebaseUser: FirebaseUser, snapshot: DocumentSnapshot): User => {
+  const user = snapshot.exists() ? (snapshot.data() as User) : userFromSignIn(firebaseUser);
+  if (!snapshot.exists()) {
+    logger.debug('Creating user document for', firebaseUser.uid);
+    writeInBackground(
+      setDoc(snapshot.ref, { ...user, createdAt: serverTimestamp() }),
+      'the user document'
+    );
+  }
+  writeInBackground(
+    upsertUserLookup(firebaseUser.uid, firebaseUser.email ?? '', firebaseUser.displayName ?? ''),
+    'the user lookup entry'
+  );
+  return user;
+};
+
+/**
+ * מסמך המשתמש. זו הנקודה היחידה שיוצרת מסמך משתמש - בהרשמה, בהתחברות עם
+ * Google ובכל התחברות של משתמש קיים.
+ *
+ * הקריאה מהשרת מוגבלת בזמן (`USER_READ_TIMEOUT_MS`). אחריו: המסמך מה-cache,
+ * ואם אין - משתמש מההתחברות עם הגדרות ברירת המחדל. **מהמצב הזה לא נוצר מסמך**:
+ * רק תשובת השרת קובעת שהמסמך לא קיים. כשהיא מגיעה, `onLateUser` מקבל את
+ * המשתמש ממנה.
+ */
+const ensureUserDocument = async (
+  firebaseUser: FirebaseUser,
+  onLateUser: (user: User) => void
+): Promise<User> => {
+  const userRef = doc(db, 'users', firebaseUser.uid);
+  const read = getDoc(userRef);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), USER_READ_TIMEOUT_MS);
+  });
+  const first = await Promise.race([read, timeout]).finally(() => clearTimeout(timer));
+  if (first !== TIMED_OUT) return userFromServer(firebaseUser, first);
+
+  logger.warn('Reading the user document is slow; continuing with local data');
+  let returned = false;
+  let lateUser: User | null = null;
+  read
+    .then((snapshot) => {
+      const user = userFromServer(firebaseUser, snapshot);
+      if (returned) onLateUser(user);
+      else lateUser = user;
+    })
+    .catch((error: unknown) => logger.error('Error loading user data:', error));
+
+  let fallback: User;
+  try {
+    const cached = await getDocFromCache(userRef);
+    fallback = cached.exists() ? (cached.data() as User) : userFromSignIn(firebaseUser);
+  } catch {
+    // לא ב-cache
+    fallback = userFromSignIn(firebaseUser);
+  }
+  returned = true;
+  return lateUser ?? fallback;
 };
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -120,17 +190,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           return;
         }
         logger.debug('User signed out');
+        authUser = null;
         set({ firebaseUser: null, user: null, isLoading: false, error: null });
         return;
       }
 
       logger.debug('User signed in:', firebaseUser.uid);
+      authUser = firebaseUser;
 
       try {
-        const user = await ensureUserDocument(firebaseUser);
+        const user = await ensureUserDocument(firebaseUser, (lateUser) => {
+          // תשובת השרת הגיעה אחרי שהמשכנו בלעדיה: רק אם זה עדיין אותו משתמש
+          if (get().firebaseUser?.uid === firebaseUser.uid) set({ user: lateUser });
+        });
+        // התנתק או התחלף בזמן הקריאה: המצב כבר של המאזין הבא
+        if (authUser !== firebaseUser) return;
         set({ firebaseUser, user, isLoading: false, error: null });
       } catch (error) {
         logger.error('Error loading user data:', error);
+        if (authUser !== firebaseUser) return;
         // המשתמש מאומת גם אם הקריאה ל-Firestore נכשלה - לא חוסמים אותו,
         // אבל מסמנים את השגיאה כדי שהממשק יוכל להציג התראה.
         set({

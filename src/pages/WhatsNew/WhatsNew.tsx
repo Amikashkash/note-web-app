@@ -18,6 +18,16 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: '1.44.3',
+    date: 'נובמבר 2026',
+    changes: [
+      {
+        type: 'fix',
+        description: "האפליקציה לא נתקעת על 'טוען' כשהרשת חלשה",
+      },
+    ],
+  },
+  {
     version: '1.44.2',
     date: 'נובמבר 2026',
     changes: [
