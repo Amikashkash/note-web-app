@@ -29,6 +29,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { handleNoteWritten } from './noteWritten';
+import { sendToTokens } from './push';
 import { processDueReminders, type TokenRef } from './dueReminders';
 import { lookupUserByEmail } from './userLookup';
 import type { ReminderPushData } from './reminderPayload';
@@ -58,13 +59,6 @@ const db = getFirestore();
  * שהצטברות חריגה לא מייצרת הרצה אחת ארוכה שעלולה להיחתך בטיימאאוט.
  */
 const MAX_REMINDERS_PER_RUN = 200;
-
-/** שגיאות FCM שמשמעותן שה-token מת ואפשר למחוק אותו */
-const DEAD_TOKEN_ERRORS = new Set([
-  'messaging/registration-token-not-registered',
-  'messaging/invalid-registration-token',
-  'messaging/invalid-argument',
-]);
 
 // ==================== כתיבה לפתק ====================
 
@@ -117,32 +111,23 @@ const sendToUser = async (tokens: TokenRef[], data: ReminderPushData): Promise<T
   // data-only בכוונה, בלי בלוק `notification`: ה-Service Worker שלנו
   // מציג את ההתראה בעצמו. בלוק `notification` היה גורם לדפדפן להציג
   // אותה *בנוסף*, כלומר התראה כפולה.
-  const response = await getMessaging().sendEachForMulticast({
-    tokens: tokens.map((entry) => entry.token),
-    data,
-    webpush: {
-      headers: {
-        // אין טעם למסור תזכורת ישנה למכשיר שהיה מנותק יממה
-        TTL: '86400',
-        Urgency: 'high',
+  // רק tokens שבאמת מתו; עד 500 לקריאה (`push.ts`)
+  const result = await sendToTokens(tokens, (chunk) =>
+    getMessaging().sendEachForMulticast({
+      tokens: chunk,
+      data,
+      webpush: {
+        headers: {
+          // אין טעם למסור תזכורת ישנה למכשיר שהיה מנותק יממה
+          TTL: '86400',
+          Urgency: 'high',
+        },
       },
-    },
-  });
+    })
+  );
 
-  const dead: TokenRef[] = [];
-
-  response.responses.forEach((result, index) => {
-    if (result.success) return;
-
-    const code = result.error?.code ?? 'unknown';
-    if (DEAD_TOKEN_ERRORS.has(code)) {
-      dead.push(tokens[index]);
-    } else {
-      logger.warn('FCM send failed', { code, message: result.error?.message });
-    }
-  });
-
-  return dead;
+  for (const code of result.failures) logger.warn('FCM send failed', { code });
+  return result.dead;
 };
 
 /**

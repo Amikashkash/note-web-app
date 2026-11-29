@@ -26,6 +26,8 @@
 import { FieldValue, Timestamp, type DocumentData, type Firestore } from 'firebase-admin/firestore';
 import { isRepeatRule, nextOccurrence } from './recurrence';
 import type { ReminderPushData } from './reminderPayload';
+import { truncate } from './chunks';
+import { BODY_PREVIEW_LENGTH } from './reminders';
 
 export interface TokenRef {
   token: string;
@@ -72,6 +74,8 @@ export const isStillWanted = (note: DocumentData | undefined, itemId: string): b
   ) as { completed?: unknown } | undefined;
   return item !== undefined && item.completed !== true;
 };
+
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 export const processDueReminders = async ({
   db,
@@ -170,8 +174,9 @@ export const processDueReminders = async ({
       const payload: ReminderPushData = {
         noteId: (claimed.noteId as string) || '',
         itemId: (claimed.itemId as string) || '',
-        title: (claimed.itemText as string) || 'תזכורת',
-        body: (claimed.noteTitle as string) || '',
+        // מקוצרים גם כאן: תזכורת שנשמרה לפני v1.44.4 לא קוצרה בכתיבה
+        title: truncate(textOf(claimed.itemText) || 'תזכורת', BODY_PREVIEW_LENGTH),
+        body: truncate(textOf(claimed.noteTitle), BODY_PREVIEW_LENGTH),
         categoryId: (claimed.categoryId as string) || '',
       };
 

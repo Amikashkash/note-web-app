@@ -19,6 +19,7 @@
 
 import { FieldValue, getFirestore, Timestamp, type DocumentData, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type { RateLimitWindow } from './config';
+import { commitInChunks } from '../chunks';
 
 const COLLECTIONS = {
   clients: 'oauthClients',
@@ -406,9 +407,11 @@ export class OAuthStore {
   async revokeGrantTokens(grantId: string): Promise<void> {
     const tokens = await this.#db.collection(COLLECTIONS.tokens).where('grantId', '==', grantId).get();
     if (tokens.empty) return;
-    const batch = this.#db.batch();
-    for (const token of tokens.docs) batch.update(token.ref, { revoked: true });
-    await batch.commit();
+    // grant שמתחדש כל שעה צובר tokens: יותר מ-500 הוא מצב אמיתי
+    await commitInChunks(
+      this.#db,
+      tokens.docs.map((token) => (batch) => batch.update(token.ref, { revoked: true }))
+    );
   }
 
   /**

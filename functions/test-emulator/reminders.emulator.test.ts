@@ -252,3 +252,52 @@ describe('removing reminders', () => {
     expect((await remindersOf(noteId)).size).toBe(2);
   });
 });
+
+describe('malformed items (v1.44.4)', () => {
+  const due = { dueDate: '2026-09-26', dueTime: '09:00' };
+
+  it('a null item or a non-object item is skipped, and the valid ones still get reminders', async () => {
+    const noteId = newNoteId();
+    const content = JSON.stringify([null, 7, 'טקסט', { id: 'ok', text: 'x', ...due }]);
+    await write(noteId, undefined, checklist([], { content }));
+    expect([...(await remindersOf(noteId)).keys()]).toEqual([`${noteId}__ok`]);
+  });
+
+  it.each([
+    ['a number', 5],
+    ['a slash', 'a/b'],
+    ['a dot path', '..'],
+    ['an object', { x: 1 }],
+    ['a very long string', 'x'.repeat(500)],
+  ])('an item whose id is %s gets no reminder, and nothing is written outside the reminders', async (_label, id) => {
+    const noteId = newNoteId();
+    const content = JSON.stringify([
+      { id, text: 'x', ...due },
+      { id: 'ok', text: 'y', ...due },
+    ]);
+    await expect(write(noteId, undefined, checklist([], { content }))).resolves.toBeUndefined();
+    expect([...(await remindersOf(noteId)).keys()]).toEqual([`${noteId}__ok`]);
+  });
+
+  it('a text, date or time that is not a string does not break the sync', async () => {
+    const noteId = newNoteId();
+    const content = JSON.stringify([
+      { id: 'n', text: 42, ...due },
+      { id: 'd', text: 'x', dueDate: 20260926, dueTime: '09:00' },
+      { id: 'ok', text: 'y', ...due },
+    ]);
+    await write(noteId, undefined, checklist([], { content }));
+    const reminders = await remindersOf(noteId);
+    expect([...reminders.keys()].sort()).toEqual([`${noteId}__n`, `${noteId}__ok`]);
+    expect(reminders.get(`${noteId}__n`)!.itemText).toBe('');
+  });
+
+  it('a long note title is stored shortened', async () => {
+    const noteId = newNoteId();
+    const title = 'כותרת ארוכה מאוד '.repeat(300);
+    await write(noteId, undefined, checklist([{ id: 'a', text: 'x', ...due }], { title }));
+    const stored = (await remindersOf(noteId)).get(`${noteId}__a`)!;
+    expect(Array.from(stored.noteTitle as string).length).toBe(200);
+    expect(title.startsWith(stored.noteTitle as string)).toBe(true);
+  });
+});

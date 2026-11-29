@@ -226,3 +226,20 @@ describe('claim-then-send', () => {
     expect((await db.doc(`users/u-${noteId}/fcmTokens/dead`).get()).exists).toBe(false);
   });
 });
+
+describe('the push payload stays small (v1.44.4)', () => {
+  it('a long note title or task text in an existing reminder is shortened before sending', async () => {
+    const { noteId } = await seed({ noteTitle: '🙂'.repeat(5000), itemText: 'משימה '.repeat(2000) });
+    const payloads: ReminderPushData[] = [];
+    const { deps } = recorder((payload) => {
+      if (payload.noteId === noteId) payloads.push(payload);
+    });
+
+    await processDueReminders({ db, now: NOW, ...deps });
+
+    expect(payloads).toHaveLength(1);
+    expect(Array.from(payloads[0].body)).toHaveLength(200);
+    expect(payloads[0].body).toBe('🙂'.repeat(200));
+    expect(Array.from(payloads[0].title).length).toBeLessThanOrEqual(200);
+  });
+});
