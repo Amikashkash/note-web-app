@@ -18,6 +18,24 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: '1.44.6',
+    date: 'נובמבר 2026',
+    changes: [
+      {
+        type: 'fix',
+        description: 'פתק פתוח שהשיתוף שלו הוסר או שנמחק אומר זאת, ומה שכתבתם מוצג להעתקה',
+      },
+      {
+        type: 'fix',
+        description: 'פתיחה בלי חיבור לא נתקעת בין מסך ההתחברות למסך השיתוף',
+      },
+      {
+        type: 'fix',
+        description: 'התנתקות מוחקת מהמכשיר גם תוכן ששותף לאפליקציה, ומפסיקה את ההתראות גם בלי חיבור',
+      },
+    ],
+  },
+  {
     version: '1.44.5',
     date: 'נובמבר 2026',
     changes: [

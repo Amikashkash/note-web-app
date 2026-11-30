@@ -96,6 +96,21 @@ export const hasUnconfirmedEdits = (state: SyncState, pendingLocalPatch: boolean
   pendingLocalPatch || !sameText(state.draft, state.base) || state.lastSentRevision > state.base.revision;
 
 /**
+ * הפתק הפתוח כבר לא זמין (v1.44.6), לפי השגיאה של המאזין: השיתוף הוסר
+ * (`permission-denied`) או שהפתק נמחק (`not-found`). שגיאת רשת היא לא זה.
+ * (בשמירה `permission-denied` הוא גם התנגשות `revision`, ולכן ההכרעה כאן
+ * רק לפי המאזין.)
+ */
+export const isNoteGone = (code: string | null | undefined): boolean => code === 'permission-denied' || code === 'not-found';
+
+/**
+ * הפתק נעלם בזמן שהעורך פתוח: מה שהמשתמש כתב ושהשרת לא אישר, כדי להציג
+ * אותו להעתקה. `null` - אין מה לשמור.
+ */
+export const unsavedWhenGone = (state: SyncState, pendingLocalPatch: boolean): NoteText | null =>
+  hasUnconfirmedEdits(state, pendingLocalPatch) ? { title: state.draft.title, content: state.draft.content } : null;
+
+/**
  * יש משהו שהשרת עוד לא אישר, לשורת המצב: שינויים שלא אושרו, **או** בסיס
  * שהוא בעצמו כתיבה ממתינה (מסשן קודם או מלשונית אחרת) - גם אם לא נגעו בכלום.
  */

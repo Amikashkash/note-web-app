@@ -125,6 +125,34 @@ describe('signing in never waits for a write to reach the server', () => {
   });
 });
 
+// v1.44.6: קריאה שנכשלה (offline בלי cache, שגיאה זמנית) השאירה מחובר בלי
+// `user`. מסכים שבודקים את `user` (שיתוף נכנס) ומסכים שבודקים את
+// ההתחברות (login) הפנו זה לזה בלי סוף, וה-hooks שנשענים על `user` נכבו
+describe('a failed read of the user document', () => {
+  it('the cached document, as after a slow read', async () => {
+    mocks.firestore.getDoc.mockRejectedValue(Object.assign(new Error('client is offline'), { code: 'unavailable' }));
+    mocks.firestore.getDocFromCache.mockResolvedValue(snapshot(stored));
+
+    const { useAuthStore } = await signIn();
+    await settle();
+
+    expect(useAuthStore.getState()).toMatchObject({ isLoading: false, user: stored });
+  });
+
+  it('no cache: the user from the sign-in, with the default settings, and no document written', async () => {
+    mocks.firestore.getDoc.mockRejectedValue(Object.assign(new Error('client is offline'), { code: 'unavailable' }));
+
+    const { useAuthStore } = await signIn();
+    await settle();
+
+    const state = useAuthStore.getState();
+    expect(state.isLoading).toBe(false);
+    expect(state.firebaseUser).not.toBeNull();
+    expect(state.user).toMatchObject({ uid: 'u1', settings: DEFAULT_USER_SETTINGS });
+    expect(mocks.firestore.setDoc).not.toHaveBeenCalled();
+  });
+});
+
 describe('a slow read of the user document', () => {
   it('loading continues while under the timeout', async () => {
     mocks.firestore.getDoc.mockReturnValue(never());
