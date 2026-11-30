@@ -139,6 +139,56 @@ const computeDesiredReminders = (
   return desired;
 };
 
+/** השדות של מסמך תזכורת שנגזרים מהפתק (בלי `sent`, `sentAt`, `updatedAt`) */
+export interface ReminderFields {
+  userId: string;
+  noteId: string;
+  itemId: string;
+  categoryId: string;
+  noteTitle: string;
+  itemText: string;
+  remindAt: Timestamp;
+  repeat: RepeatRule | null;
+  baseDate: string;
+  baseTime: string;
+}
+
+/**
+ * שדות שמוצגים בהתראה או קובעים את המועד הבא, אבל לא את המועד הנוכחי. שינוי
+ * בהם מעדכן את המסמך בלי לאפס את `sent` (v1.44.7).
+ */
+const DETAIL_FIELDS = ['userId', 'categoryId', 'noteTitle', 'itemText', 'baseDate', 'baseTime'] as const;
+
+/**
+ * התזכורות שהפתק מבקש ברגע `now`, לפי מזהה המסמך. המקום היחיד שגוזר תזכורת
+ * מפתק: הטריגר משתמש בו לסנכרון, והמתזמן כדי לבדוק שהתזכורת עדיין נכונה
+ * (`dueReminders.ts`).
+ */
+export const remindersForNote = (
+  noteId: string,
+  note: DocumentData | undefined,
+  now: number
+): Map<string, ReminderFields> => {
+  if (note === undefined || !isReminderEligible(note)) return new Map();
+  return new Map(
+    computeDesiredReminders(noteId, parseChecklistItems(note.content), now).map((reminder) => [
+      reminder.docId,
+      {
+        userId: typeof note.userId === 'string' ? note.userId : '',
+        noteId,
+        itemId: reminder.itemId,
+        categoryId: typeof note.categoryId === 'string' ? note.categoryId : '',
+        noteTitle: noteTitleOf(note),
+        itemText: reminder.itemText,
+        remindAt: reminder.remindAt,
+        repeat: reminder.repeat,
+        baseDate: reminder.baseDate,
+        baseTime: reminder.baseTime,
+      },
+    ])
+  );
+};
+
 /**
  * מסנכרן את מסמכי התזכורת של פתק מול התוכן שלו.
  *
@@ -155,42 +205,38 @@ export const syncRemindersForNote = async (
   const existingById = new Map(existing.docs.map((doc) => [doc.id, doc]));
 
   // פתק שנמחק, אורכב, או שאינו רשימת משימות - אין לו תזכורות
-  const isEligible =
-    note !== undefined && note.isArchived !== true && note.templateType === 'checklist';
-
-  const desired = isEligible
-    ? computeDesiredReminders(noteId, parseChecklistItems(note.content), now)
-    : [];
+  const desired = remindersForNote(noteId, note, now);
 
   const ops: ((batch: WriteBatch) => void)[] = [];
-  const desiredIds = new Set(desired.map((reminder) => reminder.docId));
 
-  for (const reminder of desired) {
-    const current = existingById.get(reminder.docId);
-    const remindAtChanged =
-      !current || !reminder.remindAt.isEqual(current.get('remindAt') as Timestamp);
+  for (const [docId, reminder] of desired) {
+    const current = existingById.get(docId);
+    const storedAt: unknown = current?.get('remindAt');
+    const remindAtChanged = !current || !(storedAt instanceof Timestamp) || !reminder.remindAt.isEqual(storedAt);
 
     // גם שינוי בכלל החזרה נחשב שינוי, גם כשהמועד הבא יצא זהה. מעבר
     // מיומי לשבועי כשהמופע הבא הוא ממילא מחר לא מזיז את `remindAt`,
     // ובלי הבדיקה הזו הכלל הישן היה נשאר במסמך וממשיך לגלגל לפיו.
     const repeatChanged = !current || (current.get('repeat') ?? null) !== reminder.repeat;
 
-    // מסמך שלא השתנה נשאר כפי שהוא. דריסה שלו הייתה מאפסת את `sent`
-    // ומייצרת התראה חוזרת בכל שמירה של הפתק.
-    if (!remindAtChanged && !repeatChanged) continue;
+    const ref = db.collection('reminders').doc(docId);
 
-    const ref = db.collection('reminders').doc(reminder.docId);
+    // אותו מועד: `sent` נשאר כפי שהוא. דריסה שלו הייתה מייצרת התראה חוזרת
+    // בכל שמירה של הפתק. אבל מה שההתראה מציגה ולאן היא מובילה מתעדכן: כותרת,
+    // טקסט המשימה, קטגוריה אחרי העברה, ובסיס הסדרה אחרי שינוי תאריך ביד
+    // (v1.44.7; עד עכשיו נשארו כמו ביצירה). רק השדות האלה: מיזוג שלא נוגע
+    // ב-`remindAt` וב-`sent` לא דורס claim של המתזמן באותו רגע
+    if (!remindAtChanged && !repeatChanged) {
+      const changed = DETAIL_FIELDS.filter((field) => (current!.get(field) ?? '') !== reminder[field]);
+      if (changed.length > 0) {
+        const details = Object.fromEntries(changed.map((field) => [field, reminder[field]]));
+        ops.push((batch) => batch.set(ref, { ...details, updatedAt: FieldValue.serverTimestamp() }, { merge: true }));
+      }
+      continue;
+    }
+
     const data = {
-      userId: note!.userId ?? '',
-      noteId,
-      itemId: reminder.itemId,
-      categoryId: note!.categoryId ?? '',
-      noteTitle: noteTitleOf(note!),
-      itemText: reminder.itemText,
-      remindAt: reminder.remindAt,
-      repeat: reminder.repeat,
-      baseDate: reminder.baseDate,
-      baseTime: reminder.baseTime,
+      ...reminder,
       // מועד חדש מחמש מחדש, גם אם התזכורת הקודמת כבר נשלחה
       sent: false,
       sentAt: null,
@@ -200,7 +246,7 @@ export const syncRemindersForNote = async (
   }
 
   for (const [docId, doc] of existingById) {
-    if (!desiredIds.has(docId)) {
+    if (!desired.has(docId)) {
       ops.push((batch) => batch.delete(doc.ref));
     }
   }
@@ -215,8 +261,8 @@ export const syncRemindersForNote = async (
 const isReminderEligible = (note: DocumentData | undefined): boolean =>
   note !== undefined && note.isArchived !== true && note.templateType === 'checklist';
 
-/** השדות היחידים שהתזכורות נגזרות מהם */
-const REMINDER_SOURCE_FIELDS = ['content', 'templateType', 'isArchived', 'userId'] as const;
+/** השדות היחידים שהתזכורות נגזרות מהם. הכותרת והקטגוריה מוצגות בהתראה (v1.44.7) */
+const REMINDER_SOURCE_FIELDS = ['content', 'templateType', 'isArchived', 'userId', 'title', 'categoryId'] as const;
 
 /**
  * האם הכתיבה יכולה לשנות את התזכורות של הפתק (F-4 בסקירה).

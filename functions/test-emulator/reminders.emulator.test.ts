@@ -153,9 +153,71 @@ describe('updating reminders', () => {
     await write(noteId, undefined, v1);
     await db.doc(`reminders/${noteId}__a`).update({ sent: true });
 
-    await write(noteId, v1, { ...v1, title: 'כותרת חדשה', isPinned: true, order: 7 });
+    await write(noteId, v1, { ...v1, isPinned: true, order: 7 });
 
     expect((await remindersOf(noteId)).get(`${noteId}__a`)!.sent).toBe(true);
+  });
+});
+
+// v1.44.7: what the notification shows and where it leads follows the note.
+// The time stays, and so does `sent`: a reminder already sent is not sent again
+describe('the details of an existing reminder follow the note', () => {
+  const task = { id: 'a', text: 'לקבוע תור לרופאת שיניים', dueDate: '2026-09-26', dueTime: '09:00' };
+
+  const sentReminder = async (noteId: string, v1: DocumentData) => {
+    await write(noteId, undefined, v1);
+    await db.doc(`reminders/${noteId}__a`).update({ sent: true });
+  };
+
+  it('the note moved to another category: the notification opens the new one', async () => {
+    const noteId = newNoteId();
+    const v1 = checklist([task]);
+    await sentReminder(noteId, v1);
+
+    await write(noteId, v1, { ...v1, categoryId: 'cat-2' });
+
+    const reminder = (await remindersOf(noteId)).get(`${noteId}__a`)!;
+    expect(reminder.categoryId).toBe('cat-2');
+    expect(reminder.sent).toBe(true);
+    expect(iso(reminder.remindAt)).toBe('2026-09-26T06:00:00.000Z');
+  });
+
+  it('the note renamed: the new title', async () => {
+    const noteId = newNoteId();
+    const v1 = checklist([task]);
+    await sentReminder(noteId, v1);
+
+    await write(noteId, v1, { ...v1, title: 'סידורים לשבוע הבא' });
+
+    const reminder = (await remindersOf(noteId)).get(`${noteId}__a`)!;
+    expect(reminder.noteTitle).toBe('סידורים לשבוע הבא');
+    expect(reminder.sent).toBe(true);
+  });
+
+  it('the task text edited (a detail removed): the new text', async () => {
+    const noteId = newNoteId();
+    const v1 = checklist([{ ...task, text: 'לקבוע תור לרופאת שיניים, קוד כניסה לבניין 4471' }]);
+    await sentReminder(noteId, v1);
+
+    const v2 = checklist([{ ...task, text: 'לקבוע תור לרופאת שיניים' }]);
+    await write(noteId, v1, v2);
+
+    const reminder = (await remindersOf(noteId)).get(`${noteId}__a`)!;
+    expect(reminder.itemText).toBe('לקבוע תור לרופאת שיניים');
+    expect(reminder.sent).toBe(true);
+  });
+
+  it('a monthly task on the 31st, moved by hand to the 30th: the series continues from the 30th', async () => {
+    const noteId = newNoteId();
+    // from the 31st, September's occurrence is cut to the 30th: the same time as the new date
+    const v1 = checklist([{ id: 'a', text: 'שכר דירה', dueDate: '2026-08-31', dueTime: '09:00', repeat: 'monthly' }]);
+    await write(noteId, undefined, v1);
+    const v2 = checklist([{ id: 'a', text: 'שכר דירה', dueDate: '2026-09-30', dueTime: '09:00', repeat: 'monthly' }]);
+    await write(noteId, v1, v2);
+
+    const reminder = (await remindersOf(noteId)).get(`${noteId}__a`)!;
+    expect(iso(reminder.remindAt)).toBe('2026-09-30T06:00:00.000Z');
+    expect(reminder.baseDate).toBe('2026-09-30');
   });
 });
 

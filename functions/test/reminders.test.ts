@@ -18,7 +18,8 @@ describe('remindersNeedSync (early exit, F-4)', () => {
     expect(remindersNeedSync(checklist, undefined)).toBe(true);
   });
 
-  it.each(['content', 'templateType', 'isArchived', 'userId'])('runs when %s changes', (field) => {
+  // v1.44.7: also the title and the category, which the notification shows and opens
+  it.each(['content', 'templateType', 'isArchived', 'userId', 'title', 'categoryId'])('runs when %s changes', (field) => {
     expect(remindersNeedSync(checklist, { ...checklist, [field]: 'changed' })).toBe(true);
   });
 
@@ -28,10 +29,8 @@ describe('remindersNeedSync (early exit, F-4)', () => {
   });
 
   it.each([
-    ['title', 'x'],
     ['isPinned', true],
     ['order', 5],
-    ['categoryId', 'c2'],
     ['updatedBy', 'u2'],
     ['isSensitive', true],
   ])('skips a change to %s only', (field, value) => {
