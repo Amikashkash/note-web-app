@@ -174,9 +174,23 @@ export const unregisterDeviceForPush = async (userId: string): Promise<void> => 
 /**
  * ביטול רישום שלא הגיע ל-FCM בהתנתקות הקודמת (v1.44.6). בטעינה, ולפני כל
  * רישום חדש. בלי חיבור - נשאר לפעם הבאה.
+ *
+ * ריצה אחת בכל רגע: הטעינה ורישום חדש מחכים לאותה ריצה. אחרת `deleteToken`
+ * של הטעינה, אם הוא מסתיים אחרי ה-`getToken` של הרישום, היה מוחק את
+ * ה-token החדש. רק הריצה הזו מנקה את הדגל.
  */
-export const finishPendingPushUnregister = async (): Promise<void> => {
-  if (!isUnregisterPending()) return;
+let pendingUnregisterRun: Promise<void> | null = null;
+
+export const finishPendingPushUnregister = (): Promise<void> => {
+  if (pendingUnregisterRun) return pendingUnregisterRun;
+  if (!isUnregisterPending()) return Promise.resolve();
+  pendingUnregisterRun = runPendingPushUnregister().finally(() => {
+    pendingUnregisterRun = null;
+  });
+  return pendingUnregisterRun;
+};
+
+const runPendingPushUnregister = async (): Promise<void> => {
   try {
     if (!isPushConfigured || !(await isSupported())) {
       setUnregisterPending(false);

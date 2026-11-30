@@ -126,4 +126,34 @@ describe('unregistering the device on sign-out', () => {
     expect(deleted).toBeLessThan(fetched);
     expect(store.has(PENDING_KEY)).toBe(false);
   });
+
+  it('the load and a new registration at once: FCM is told once, and the new token is fetched only after that', async () => {
+    store.set(PENDING_KEY, '1');
+    let tellFcm: (value: boolean) => void = () => undefined;
+    mocks.messaging.deleteToken.mockReturnValueOnce(new Promise<boolean>((resolve) => (tellFcm = resolve)));
+
+    const onLoad = finishPending()();
+    const registering = fcm.registerDeviceForPush('u2');
+    await vi.advanceTimersByTimeAsync(0);
+    // FCM has not answered yet: no new token, or a late answer would delete it
+    expect(mocks.messaging.getToken).not.toHaveBeenCalled();
+
+    tellFcm(true);
+    await Promise.all([onLoad, registering]);
+
+    expect(mocks.messaging.deleteToken).toHaveBeenCalledTimes(1);
+    expect(mocks.messaging.getToken).toHaveBeenCalledTimes(1);
+    expect(store.has(PENDING_KEY)).toBe(false);
+  });
+
+  it('after a run that failed, the next call tries again', async () => {
+    store.set(PENDING_KEY, '1');
+    mocks.messaging.deleteToken.mockRejectedValueOnce(new Error('offline'));
+
+    await finishPending()();
+    await finishPending()();
+
+    expect(mocks.messaging.deleteToken).toHaveBeenCalledTimes(2);
+    expect(store.has(PENDING_KEY)).toBe(false);
+  });
 });

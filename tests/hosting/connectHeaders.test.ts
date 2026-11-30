@@ -14,7 +14,7 @@ interface HeaderRule {
 }
 
 const config = JSON.parse(readFileSync(new URL('../../firebase.json', import.meta.url), 'utf8')) as {
-  hosting: { headers?: HeaderRule[] };
+  hosting: { headers?: HeaderRule[]; rewrites?: { source: string; function?: unknown; destination?: string }[] };
 };
 
 /** הכללים שחלים על נתיב. רק `regex` בשימוש כאן; `source` (glob) לא נתמך בבדיקה */
@@ -70,6 +70,30 @@ describe('app-wide hosting headers', () => {
   // `/__/auth/handler` בחלון הכניסה עם Google: אסור שיקבלו את האיסור
   it.each(['/__/auth/iframe', '/__/auth/handler', '/__/firebase/init.js'])('%s (Firebase reserved) is left alone', (path) => {
     expect(headersFor(path)).toEqual({});
+  });
+
+  // The function behind these rewrites sends its own, stricter CSP. A Hosting
+  // header with the same name would replace it, so the app-wide rule must not
+  // reach any path that a rewrite sends to a function
+  const functionRewrites = (config.hosting.rewrites ?? []).filter((rewrite) => rewrite.function);
+  const samplePaths = (source: string): string[] =>
+    source.includes('**')
+      ? ['', 'x', 'token', 'a/b', 'oauth-authorization-server'].map((rest) => source.replace('/**', rest ? `/${rest}` : '')).concat(source.replace('**', ''))
+      : [source, `${source}/`];
+
+  it('there are function rewrites to check', () => {
+    expect(functionRewrites.map((rewrite) => rewrite.source)).toEqual(expect.arrayContaining(['/mcp', '/oauth/**', '/.well-known/**']));
+  });
+
+  it.each(functionRewrites.flatMap((rewrite) => samplePaths(rewrite.source)))(
+    '%s (served by a function) keeps the function’s own headers',
+    (path) => {
+      expect(headersFor(path)).toEqual({});
+    }
+  );
+
+  it.each(['/mcp-guide', '/mcpx', '/m', '/oauthx', '/o', '/oa'])('%s (not a function path) still gets the app-wide headers', (path) => {
+    expect(headersFor(path)['x-frame-options']).toBe('DENY');
   });
 
   it('the same value on every rule that sets a header, so their order never matters', () => {
