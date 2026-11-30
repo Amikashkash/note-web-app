@@ -38,6 +38,10 @@ const getDeviceToken = async (): Promise<string | null> => {
     return null;
   }
 
+  // ביטול שלא הגיע ל-FCM בהתנתקות הקודמת: לפני כל רישום. אחרת הרישום
+  // הישן (עם המסמך של המשתמש הקודם בשרת) היה ממשיך לשמש
+  await finishPendingPushUnregister();
+
   try {
     // ה-SW נרשם על ידי vite-plugin-pwa. מוסרים אותו במפורש כדי ש-FCM
     // ישתמש בו במקום לחפש `firebase-messaging-sw.js` שלא קיים כאן.
@@ -82,35 +86,105 @@ export const registerDeviceForPush = async (userId: string): Promise<boolean> =>
   }
 };
 
+/** ביטול שלא הגיע ל-FCM (בלי חיבור): נשאר לטעינה הבאה (v1.44.6) */
+const UNREGISTER_PENDING_KEY = 'notes4me.pushUnregisterPending';
+/** כמה מחכים לכל שלב בביטול לפני שממשיכים בהתנתקות */
+const UNREGISTER_WAIT_MS = 4_000;
+
+const setUnregisterPending = (pending: boolean) => {
+  try {
+    if (pending) localStorage.setItem(UNREGISTER_PENDING_KEY, '1');
+    else localStorage.removeItem(UNREGISTER_PENDING_KEY);
+  } catch (error) {
+    logger.warn('Could not update the pending push unregister flag:', error);
+  }
+};
+
+const isUnregisterPending = (): boolean => {
+  try {
+    return localStorage.getItem(UNREGISTER_PENDING_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+/** `true` - הסתיים בזמן. נכשל או לא הסתיים - `false`, בלי לזרוק */
+const settlesWithin = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => true), timeout]);
+  } catch (error) {
+    logger.warn('Push unregister step failed:', error);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 /**
  * ביטול רישום המכשיר.
  *
  * נקרא בהתנתקות: בלי זה, מכשיר משותף היה ממשיך לקבל את התזכורות של
  * המשתמש הקודם גם אחרי שמשתמש אחר התחבר בו.
+ *
+ * v1.44.6:
+ * - בלי הרשאה להתראות אין רישום לבטל, ולא קוראים ל-`getToken` (שהיה מבקש
+ *   הרשאה באמצע התנתקות).
+ * - כל שלב מוגבל בזמן: בלי חיבור מחיקת המסמך לא מגיעה לשרת, וההמתנה
+ *   הייתה תוקעת את ההתנתקות.
+ * - מה שקובע הוא `deleteToken`: אחריו FCM לא מגיע למכשיר, גם אם המסמך
+ *   נשאר בשרת (הפונקציה בענן מוחקת אותו בשליחה הבאה). אם הוא לא הגיע ל-FCM,
+ *   הוא נשאר לטעינה הבאה (`finishPendingPushUnregister`).
  */
 export const unregisterDeviceForPush = async (userId: string): Promise<void> => {
-  if (!isPushConfigured) return;
+  if (!isPushConfigured || !hasNotificationPermission()) return;
 
   try {
     if (!(await isSupported())) return;
 
     const messaging = getMessaging();
-    const registration = await navigator.serviceWorker.ready;
-
+    let token: string | null = null;
     // קוראים את ה-token לפני המחיקה מ-FCM, כדי לדעת איזה מסמך למחוק
-    const token = await getToken(messaging, {
-      vapidKey,
-      serviceWorkerRegistration: registration,
-    });
+    await settlesWithin(
+      navigator.serviceWorker.ready
+        .then((registration) => getToken(messaging, { vapidKey, serviceWorkerRegistration: registration }))
+        .then((value) => {
+          token = value || null;
+        }),
+      UNREGISTER_WAIT_MS
+    );
 
+    // עד ש-FCM מאשר: אם הדף ייסגר באמצע, הטעינה הבאה תשלים
+    setUnregisterPending(true);
     if (token) {
-      await deleteDoc(tokenDocRef(userId, token)).catch((error) => {
-        logger.warn('Could not delete FCM token document:', error);
-      });
-      await deleteToken(messaging);
+      if (!(await settlesWithin(deleteDoc(tokenDocRef(userId, token)), UNREGISTER_WAIT_MS))) {
+        logger.warn('The FCM token document was not deleted on the server in time');
+      }
     }
+    if (await settlesWithin(deleteToken(messaging), UNREGISTER_WAIT_MS)) setUnregisterPending(false);
   } catch (error) {
     // כישלון כאן לא צריך לחסום התנתקות
     logger.warn('Error unregistering device for push:', error);
+  }
+};
+
+/**
+ * ביטול רישום שלא הגיע ל-FCM בהתנתקות הקודמת (v1.44.6). בטעינה, ולפני כל
+ * רישום חדש. בלי חיבור - נשאר לפעם הבאה.
+ */
+export const finishPendingPushUnregister = async (): Promise<void> => {
+  if (!isUnregisterPending()) return;
+  try {
+    if (!isPushConfigured || !(await isSupported())) {
+      setUnregisterPending(false);
+      return;
+    }
+    await deleteToken(getMessaging());
+    setUnregisterPending(false);
+  } catch (error) {
+    logger.warn('Pending push unregister failed, will retry:', error);
   }
 };

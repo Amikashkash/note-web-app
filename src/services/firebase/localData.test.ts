@@ -214,6 +214,59 @@ describe('local data on sign-out', () => {
       expect(isClearRequested()).toBe(true);
     });
 
+    // v1.44.6: גם מה שנשמר במכשיר מחוץ ל-Firestore, ל-journal ולטקסט בצד
+    describe('the rest of what the app keeps on the device', () => {
+      let session: Map<string, string>;
+      let deletedCaches: string[];
+      beforeEach(() => {
+        session = new Map([
+          ['notePresence:n1', 'tab-a'],
+          ['notePresence:n2', 'tab-a'],
+        ]);
+        vi.stubGlobal('sessionStorage', {
+          getItem: (key: string) => session.get(key) ?? null,
+          setItem: (key: string, value: string) => session.set(key, value),
+          removeItem: (key: string) => session.delete(key),
+          get length() {
+            return session.size;
+          },
+          key: (index: number) => [...session.keys()][index] ?? null,
+        });
+        deletedCaches = [];
+        vi.stubGlobal('caches', { delete: vi.fn(async (name: string) => deletedCaches.push(name) > 0) });
+        store.set('home.openCategory.u1', 'c1');
+        store.set('home.openCategory.u2', 'c7');
+        store.set('theme', 'dark');
+      });
+
+      const assertCleared = () => {
+        expect(deletedCaches).toEqual(expect.arrayContaining(['share-data-cache', 'firebase-storage-cache']));
+        expect(store.has('home.openCategory.u1')).toBe(false);
+        expect(store.has('home.openCategory.u2')).toBe(false);
+        expect(session.size).toBe(0);
+        // לא של משתמש: נשאר
+        expect(store.get('theme')).toBe('dark');
+      };
+
+      it('on sign-out: shared content not saved yet, cached files, the open category, the presence ids', async () => {
+        await clearLocalData(db);
+        assertCleared();
+      });
+
+      it('in a clear left for the next load too', async () => {
+        requestLocalDataClear();
+        await clearLocalDataIfRequested(db);
+        assertCleared();
+      });
+
+      it('keeping the data touches none of it', async () => {
+        await clearLocalDataIfRequested(db);
+        expect(deletedCaches).toEqual([]);
+        expect(store.get('home.openCategory.u1')).toBe('c1');
+        expect(session.size).toBe(2);
+      });
+    });
+
     it('keeping the data (the user chose to) touches neither', () => {
       recordEntry('u1', journaled());
       stashUnsaved('u1', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);

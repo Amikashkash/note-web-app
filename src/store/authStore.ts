@@ -52,6 +52,7 @@ let authUser: FirebaseUser | null = null;
 export const USER_READ_TIMEOUT_MS = 5000;
 
 const TIMED_OUT = Symbol('timed out');
+const READ_FAILED = Symbol('read failed');
 
 /** המשתמש מתוך ההתחברות עצמה, עם הגדרות ברירת המחדל. `createdAt` נקבע בשרת */
 const userFromSignIn = (firebaseUser: FirebaseUser): User =>
@@ -112,19 +113,28 @@ const ensureUserDocument = async (
   const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
     timer = setTimeout(() => resolve(TIMED_OUT), USER_READ_TIMEOUT_MS);
   });
-  const first = await Promise.race([read, timeout]).finally(() => clearTimeout(timer));
-  if (first !== TIMED_OUT) return userFromServer(firebaseUser, first);
+  // קריאה שנכשלה (offline בלי cache, שגיאה זמנית) - כמו קריאה איטית (v1.44.6).
+  // קודם היא השאירה מחובר בלי `user`, ומסך השיתוף ומסך ההתחברות הפנו זה לזה
+  const first = await Promise.race([read, timeout])
+    .catch((error: unknown): typeof READ_FAILED => {
+      logger.error('Error loading user data:', error);
+      return READ_FAILED;
+    })
+    .finally(() => clearTimeout(timer));
+  if (first !== TIMED_OUT && first !== READ_FAILED) return userFromServer(firebaseUser, first);
 
-  logger.warn('Reading the user document is slow; continuing with local data');
   let returned = false;
   let lateUser: User | null = null;
-  read
-    .then((snapshot) => {
-      const user = userFromServer(firebaseUser, snapshot);
-      if (returned) onLateUser(user);
-      else lateUser = user;
-    })
-    .catch((error: unknown) => logger.error('Error loading user data:', error));
+  if (first === TIMED_OUT) {
+    logger.warn('Reading the user document is slow; continuing with local data');
+    read
+      .then((snapshot) => {
+        const user = userFromServer(firebaseUser, snapshot);
+        if (returned) onLateUser(user);
+        else lateUser = user;
+      })
+      .catch((error: unknown) => logger.error('Error loading user data:', error));
+  }
 
   let fallback: User;
   try {
@@ -253,11 +263,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       } catch (error) {
         logger.error('Error loading user data:', error);
         if (authUser !== firebaseUser) return;
-        // המשתמש מאומת גם אם הקריאה ל-Firestore נכשלה - לא חוסמים אותו,
-        // אבל מסמנים את השגיאה כדי שהממשק יוכל להציג התראה.
+        // המשתמש מאומת גם אם משהו נכשל כאן - לא חוסמים אותו, ומסמנים את
+        // השגיאה. מחובר תמיד עם `user` (v1.44.6): המסכים וה-hooks נשענים עליו
         set({
           firebaseUser,
-          user: null,
+          user: userFromSignIn(firebaseUser),
           isLoading: false,
           error: 'שגיאה בטעינת נתוני המשתמש',
         });

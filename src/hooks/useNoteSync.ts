@@ -41,9 +41,11 @@ import {
   editDraft,
   hasUnconfirmedEdits,
   initialSync,
+  isNoteGone,
   markSent,
   onSnapshot,
   takeRemote,
+  unsavedWhenGone,
   type Conflict,
   type SyncState,
 } from '@/utils/noteSync';
@@ -82,6 +84,11 @@ export interface NoteSync {
   cancel: () => void;
   /** הגרסה ישנה מדי לשמור (`minClientVersion`): העורך לקריאה בלבד */
   writesBlocked: boolean;
+  /**
+   * הפתק כבר לא זמין (v1.44.6): השיתוף הוסר או שהפתק נמחק בזמן שהעורך
+   * פתוח. השמירה נעצרת, העורך לקריאה בלבד, ומה שלא נשמר ב-`discarded`
+   */
+  gone: boolean;
   /** שורת המצב: "נשמר" / "שומר…" / "ממתין לחיבור" / "לא נשמר" (`utils/saveStatus.ts`) */
   status: SaveStatus;
 }
@@ -93,6 +100,8 @@ export const useNoteSync = (note: Note): NoteSync => {
   const [noteId, setNoteId] = useState(note.id);
   const [sync, setSyncState] = useState<SyncState>(() => fromNote(note));
   const [discarded, setDiscarded] = useState<NoteText | null>(null);
+  const [gone, setGone] = useState(false);
+  const goneRef = useRef(false);
   // לשורת המצב
   const [failed, setFailed] = useState(false);
   const [fromCache, setFromCache] = useState(false);
@@ -177,8 +186,9 @@ export const useNoteSync = (note: Note): NoteSync => {
         })
         .catch((error: unknown) => {
           // נדחתה (מישהו כתב בינתיים): עורך פתוח יציג התנגשות, עורך שנסגר -
-          // ה-journal. גם אם הגרסה נחסמה בינתיים: הרשומה מחכה לגרסה החדשה
-          if (getFirebaseErrorCode(error) === 'permission-denied') return;
+          // ה-journal. גם אם הגרסה נחסמה בינתיים: הרשומה מחכה לגרסה החדשה.
+          // הפתק נמחק (`not-found`): המאזין עוצר את העורך, וה-journal מעתיק
+          if (isNoteGone(getFirebaseErrorCode(error))) return;
           logger.error('Note save failed:', error);
           setFailed(true);
           window.alert(getErrorMessage(error));
@@ -199,11 +209,31 @@ export const useNoteSync = (note: Note): NoteSync => {
   // עורך פתוח: שמירה שנדחית מוצגת כאן ולא הופכת לעותק
   useEffect(() => registerOpenEditor(note.id), [note.id]);
 
+  /**
+   * הפתק כבר לא זמין (v1.44.6): השיתוף הוסר, או שהפתק נמחק, בזמן שהעורך
+   * פתוח. קודם המאזין נסגר בשקט, כל שמירה נדחתה בשקט, והמשתמש המשיך
+   * להקליד לתוך הריק. עכשיו: השמירה נעצרת, העורך לקריאה בלבד, ומה שלא
+   * נשמר מוצג להעתקה. שמירות שכבר נדחו רשומות ב-journal, שיעתיק אותן
+   * לפתק חדש כשהעורך ייסגר.
+   */
+  const markGone = useCallback(() => {
+    if (goneRef.current) return;
+    goneRef.current = true;
+    const unsaved = unsavedWhenGone(syncRef.current, debouncer.hasPending());
+    debouncer.cancel();
+    setGone(true);
+    if (unsaved) setDiscarded(unsaved);
+  }, [debouncer]);
+
   useEffect(() => {
     return noteAPI.subscribeToNoteText(
       note.id,
       (live) => {
-        if (!live.exists) return;
+        if (!live.exists) {
+          // רק תשובת השרת קובעת שהפתק לא קיים; ה-cache לא
+          if (!live.fromCache) markGone();
+          return;
+        }
         setFromCache(live.fromCache);
         if (adoptNextRef.current && !live.pending) {
           adoptNextRef.current = false;
@@ -220,14 +250,20 @@ export const useNoteSync = (note: Note): NoteSync => {
         }
         if (action.kind === 'merged') debouncer.call({ title: state.draft.title, content: state.draft.content });
       },
-      (error) => logger.error('Live note listener failed:', error)
+      (error) => {
+        if (isNoteGone(getFirebaseErrorCode(error))) {
+          markGone();
+          return;
+        }
+        logger.error('Live note listener failed:', error);
+      }
     );
-  }, [note.id, debouncer, setSync]);
+  }, [note.id, debouncer, setSync, markGone]);
 
   const edit = useCallback(
     (patch: noteAPI.NoteTextPatch) => {
-      // בזמן התנגשות, או כשהגרסה ישנה מדי לשמור - אין עריכה
-      if (syncRef.current.conflict || writesBlocked()) return;
+      // בזמן התנגשות, כשהגרסה ישנה מדי לשמור, או כשהפתק כבר לא זמין - אין עריכה
+      if (syncRef.current.conflict || writesBlocked() || goneRef.current) return;
       const text: Partial<NoteText> = {};
       if (patch.title !== undefined) text.title = patch.title;
       if (patch.content !== undefined) text.content = patch.content;
@@ -325,6 +361,7 @@ export const useNoteSync = (note: Note): NoteSync => {
     offline: fromCache || browserOffline,
     slow,
     notOnDevice,
+    gone,
   });
 
   return {
@@ -341,6 +378,7 @@ export const useNoteSync = (note: Note): NoteSync => {
     onRestored,
     cancel: debouncer.cancel,
     writesBlocked: blocked,
+    gone,
   };
 };
 

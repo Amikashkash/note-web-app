@@ -86,7 +86,8 @@ const NoteEditor: React.FC<NoteViewProps> = ({
   // לצפייה בלבד רק כשאי אפשר לשמור: בזמן התנגשות (העורך מציג את הטקסט של
   // המשתמש, קפוא, עד שיבחר), וכשהגרסה ישנה מדי (`minClientVersion`) - הטקסט
   // נשאר גלוי ואפשר להעתיק. (שיתוף בלי הרשאת עריכה לא קיים: כל נמען יכול לערוך)
-  const frozen = Boolean(conflict) || editor.writesBlocked;
+  // וכשהפתק כבר לא זמין (v1.44.6): השיתוף הוסר או שהפתק נמחק בזמן שהוא פתוח
+  const frozen = Boolean(conflict) || editor.writesBlocked || editor.gone;
 
   const isOwner = user !== null && note.userId === user.uid;
   const isShared = note.sharedWith.length > 0;
@@ -368,7 +369,7 @@ const NoteEditor: React.FC<NoteViewProps> = ({
             type="text"
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
-            readOnly={editor.writesBlocked}
+            readOnly={editor.writesBlocked || editor.gone}
             maxLength={LENGTH_LIMITS.NOTE_TITLE}
             className="text-2xl font-bold text-ink-light dark:text-ink-dark mb-2 border-none focus:ring-2 focus:ring-brand/40 dark:focus:ring-brand-dark/40 rounded px-2 dark:bg-surface-dark"
             placeholder="כותרת הפתק..."
@@ -400,6 +401,20 @@ const NoteEditor: React.FC<NoteViewProps> = ({
           </div>
         )}
 
+        {/* הפתק כבר לא זמין (v1.44.6): לא ממשיכים לכתוב לתוך הריק */}
+        {editor.gone && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-100 p-3 text-sm"
+          >
+            <p className="font-medium">הפתק הזה כבר לא זמין לך</p>
+            <p className="mt-1">
+              השיתוף הוסר או שהפתק נמחק, ולכן שינויים כאן לא נשמרים.
+              {editor.discarded ? ' מה שכתבת ולא נשמר מופיע למטה להעתקה.' : ''}
+            </p>
+          </div>
+        )}
+
         {/* התנגשות עם שינוי מרחוק (C-1): השמירה עצרה, המשתמש בוחר */}
         {conflict && <NoteConflictPanel onReload={editor.reloadRemote} onSaveMine={editor.saveMineAsNew} />}
         {editor.discarded && (
@@ -414,10 +429,10 @@ const NoteEditor: React.FC<NoteViewProps> = ({
         <div className="mb-6">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-lg font-semibold text-ink-light dark:text-ink-dark">תוכן:</h3>
-            {editor.writesBlocked && (
+            {(editor.writesBlocked || editor.gone) && (
               <span
                 className="inline-flex items-center gap-1.5 text-body-sm h-9 px-3 rounded-lg bg-amber-50 dark:bg-amber-950 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-800"
-                title="יש גרסה חדשה של האפליקציה. רעננו כדי לערוך"
+                title={editor.gone ? 'הפתק כבר לא זמין' : 'יש גרסה חדשה של האפליקציה. רעננו כדי לערוך'}
               >
                 <Eye size={16} strokeWidth={1.75} />
                 לצפייה בלבד

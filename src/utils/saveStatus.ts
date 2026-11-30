@@ -23,6 +23,8 @@ export interface SaveStatusInput {
   slow: boolean;
   /** הרשומה ב-`draftJournal` לא נשמרה במכשיר (אחסון מלא או חסום) */
   notOnDevice: boolean;
+  /** הפתק כבר לא זמין: השיתוף הוסר או שהפתק נמחק (v1.44.6) */
+  gone?: boolean;
 }
 
 export interface SaveStatus {
@@ -33,6 +35,9 @@ export interface SaveStatus {
 }
 
 export const saveStatus = (input: SaveStatusInput): SaveStatus => {
+  if (input.gone) {
+    return { kind: 'unsaved', label: 'לא זמין', detail: 'השיתוף הוסר או שהפתק נמחק. שינויים כאן לא נשמרים' };
+  }
   if (input.conflict) {
     return { kind: 'unsaved', label: 'לא נשמר', detail: 'הפתק השתנה במקום אחר. בחרו איזו גרסה לשמור' };
   }

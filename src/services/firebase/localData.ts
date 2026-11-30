@@ -78,10 +78,47 @@ export const localChangesSettle = async (db: Firestore, uid: string | undefined)
   return pendingWritesSettle(db);
 };
 
-/** מה שנשמר במכשיר מחוץ ל-Firestore: נמחק יחד איתו */
-const clearAppLocalData = () => {
+/** מפתחות ב-localStorage / sessionStorage שמתחילים באחת התחיליות */
+const removeKeys = (storage: Storage, prefixes: string[]) => {
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (key && prefixes.some((prefix) => key.startsWith(prefix))) keys.push(key);
+  }
+  keys.forEach((key) => storage.removeItem(key));
+};
+
+/**
+ * מטמונים של ה-Service Worker עם תוכן של המשתמש (v1.44.6): תוכן ששותף
+ * לאפליקציה ועוד לא נשמר, וקבצים מ-Storage. `pages-cache` ושאר המטמונים
+ * הם קבצי האפליקציה עצמה.
+ */
+const USER_CACHES = ['share-data-cache', 'firebase-storage-cache'];
+
+/**
+ * מה שנשמר במכשיר מחוץ ל-Firestore: נמחק יחד איתו. הסינכרוני קודם (לפני
+ * ש-Firestore מתחיל), ואז המטמונים. לא זורק: כל חלק בנפרד.
+ */
+const clearAppLocalData = async (): Promise<void> => {
   clearAllEntries();
   clearStash();
+  // v1.44.6: הקטגוריה הפתוחה במסך הבית, ומזהי "פתוח עכשיו" של הלשונית
+  try {
+    removeKeys(localStorage, ['home.openCategory.']);
+  } catch (error) {
+    logger.warn('Could not clear app keys from localStorage:', error);
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') removeKeys(sessionStorage, ['notePresence:']);
+  } catch (error) {
+    logger.warn('Could not clear app keys from sessionStorage:', error);
+  }
+  if (typeof caches === 'undefined') return;
+  await Promise.all(
+    USER_CACHES.map((name) =>
+      caches.delete(name).catch((error: unknown) => logger.warn(`Could not delete the ${name}:`, error))
+    )
+  );
 };
 
 export const isClearRequested = (): boolean => {
@@ -125,7 +162,7 @@ export const cancelLocalDataClear = (): void => {
  */
 export const clearLocalData = async (db: Firestore): Promise<void> => {
   setClearRequested(true);
-  clearAppLocalData();
+  await clearAppLocalData();
   try {
     await terminate(db);
     const result = await Promise.race([clearIndexedDbPersistence(db).then(() => 'done' as const), timeout(CLEAR_WAIT_MS)]);
@@ -145,7 +182,8 @@ export const clearLocalData = async (db: Firestore): Promise<void> => {
  */
 export const clearLocalDataIfRequested = async (db: Firestore): Promise<void> => {
   if (!isClearRequested()) return;
-  clearAppLocalData();
+  // מה שב-localStorage נמחק מיד (סינכרוני), עוד לפני ש-Firestore מתחיל
+  const appData = clearAppLocalData();
   try {
     const result = await Promise.race([clearIndexedDbPersistence(db).then(() => 'done' as const), timeout(CLEAR_WAIT_MS)]);
     if (result === 'done') setClearRequested(false);
@@ -153,4 +191,5 @@ export const clearLocalDataIfRequested = async (db: Firestore): Promise<void> =>
   } catch (error) {
     logger.warn('Clearing local data on load failed, will retry:', error);
   }
+  await Promise.race([appData, timeout(CLEAR_WAIT_MS)]);
 };
