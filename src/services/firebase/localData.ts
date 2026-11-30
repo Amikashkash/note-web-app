@@ -70,7 +70,7 @@ const journalEmpties = async (uid: string, waitMs: number): Promise<boolean> => 
  * בצד בגלל חסימת גרסה. אחרת - הקורא שואל את המשתמש.
  */
 export const localChangesSettle = async (db: Firestore, uid: string | undefined): Promise<boolean> => {
-  if (hasStash()) return false;
+  if (uid && hasStash(uid)) return false;
   if (!(await pendingWritesSettle(db))) return false;
   if (!uid || listEntries(uid).length === 0) return true;
   if (!(await journalEmpties(uid, JOURNAL_WAIT_MS))) return false;
@@ -138,11 +138,19 @@ export const clearLocalData = async (db: Firestore): Promise<void> => {
 /**
  * בטעינה, לפני כל שימוש אחר ב-`db` (`config.ts`): מחיקה שלא הסתיימה
  * בהתנתקות הקודמת. מותר רק לפני ש-Firestore מתחיל, וזה המקום.
+ *
+ * v1.44.5: מחזיר promise, והאפליקציה מוצגת רק אחריו (`main.tsx`), כדי
+ * שדבר לא ייקרא מהמכשיר לפני שהמחיקה הסתיימה. מחיקה שנתקעת (לשונית אחרת
+ * מחזיקה את מסד הנתונים) משחררת אחרי `CLEAR_WAIT_MS`, והדגל נשאר לטעינה הבאה.
  */
-export const clearLocalDataIfRequested = (db: Firestore): void => {
+export const clearLocalDataIfRequested = async (db: Firestore): Promise<void> => {
   if (!isClearRequested()) return;
   clearAppLocalData();
-  clearIndexedDbPersistence(db)
-    .then(() => setClearRequested(false))
-    .catch((error: unknown) => logger.warn('Clearing local data on load failed, will retry:', error));
+  try {
+    const result = await Promise.race([clearIndexedDbPersistence(db).then(() => 'done' as const), timeout(CLEAR_WAIT_MS)]);
+    if (result === 'done') setClearRequested(false);
+    else logger.warn('Clearing local data on load is taking too long, will retry on the next load');
+  } catch (error) {
+    logger.warn('Clearing local data on load failed, will retry:', error);
+  }
 };

@@ -42,9 +42,9 @@ describe('minClientVersion: the store and the write gate', () => {
 
   it('unsaved text is kept per note, the latest version of each', () => {
     const { holdUnsaved } = useAppVersionStore.getState();
-    holdUnsaved({ noteId: 'a', title: 'א', content: 'ראשון' });
-    holdUnsaved({ noteId: 'b', title: 'ב', content: 'שני' });
-    holdUnsaved({ noteId: 'a', title: 'א', content: 'ראשון, מעודכן' });
+    holdUnsaved('u1', { noteId: 'a', title: 'א', content: 'ראשון' });
+    holdUnsaved('u1', { noteId: 'b', title: 'ב', content: 'שני' });
+    holdUnsaved('u1', { noteId: 'a', title: 'א', content: 'ראשון, מעודכן' });
     expect(Object.values(useAppVersionStore.getState().unsaved).map((text) => text.content)).toEqual([
       'ראשון, מעודכן',
       'שני',

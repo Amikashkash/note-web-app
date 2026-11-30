@@ -41,7 +41,8 @@ interface AppVersionState {
   recordCheck: (result: MinVersionCheckResult) => void;
   /** נקרא לפני כל כתיבה; `useMinClientVersion` מחבר אותו לבדיקה מהשרת */
   onWriteAttempt: () => void;
-  holdUnsaved: (text: UnsavedText) => void;
+  /** `uid`: של מי הטקסט. בלי משתמש מחובר נשמר רק בזיכרון */
+  holdUnsaved: (uid: string | undefined, text: UnsavedText) => void;
 }
 
 export const useAppVersionStore = create<AppVersionState>((set) => ({
@@ -62,9 +63,9 @@ export const useAppVersionStore = create<AppVersionState>((set) => ({
 
   onWriteAttempt: () => {},
 
-  holdUnsaved: (text) => {
+  holdUnsaved: (uid, text) => {
     // גם במכשיר, מיד: אם האפליקציה תיסגר בלי רענון, הטקסט לא נעלם
-    stashUnsaved([text]);
+    if (uid) stashUnsaved(uid, [text]);
     set((state) => ({ unsaved: { ...state.unsaved, [text.noteId]: text } }));
   },
 }));

@@ -152,7 +152,7 @@ describe('local data on sign-out', () => {
 
     it('text kept aside by a blocked version (minClientVersion): not settled', async () => {
       firestore.waitForPendingWrites.mockResolvedValue(undefined);
-      stashUnsaved([{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
+      stashUnsaved('u1', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
       await expect(localChangesSettle(db, 'u1')).resolves.toBe(false);
     });
 
@@ -162,29 +162,64 @@ describe('local data on sign-out', () => {
       await expect(localChangesSettle(db, 'u1')).resolves.toBe(true);
     });
 
+    it('another user’s kept-aside text does not hold this sign-out', async () => {
+      firestore.waitForPendingWrites.mockResolvedValue(undefined);
+      stashUnsaved('someone-else', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
+      await expect(localChangesSettle(db, 'u1')).resolves.toBe(true);
+    });
+
     it('clearing on sign-out removes the journal and the kept-aside text', async () => {
       recordEntry('u1', journaled());
-      stashUnsaved([{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
+      stashUnsaved('u1', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
       await clearLocalData(db);
       expect(getEntry('u1', 'n1')).toBeNull();
-      expect(readStash()).toEqual([]);
+      expect(readStash('u1')).toEqual([]);
     });
 
     it('a clear left for the next load removes them too, before Firestore starts', () => {
       recordEntry('u1', journaled());
-      stashUnsaved([{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
+      stashUnsaved('u1', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
       requestLocalDataClear();
       clearLocalDataIfRequested(db);
       expect(getEntry('u1', 'n1')).toBeNull();
-      expect(readStash()).toEqual([]);
+      expect(readStash('u1')).toEqual([]);
+    });
+
+    it('a clear left for the next load: the app waits for it, until IndexedDB is cleared', async () => {
+      let finish!: () => void;
+      firestore.clearIndexedDbPersistence.mockReturnValue(new Promise<void>((done) => (finish = done)));
+      requestLocalDataClear();
+
+      let ready = false;
+      void Promise.resolve(clearLocalDataIfRequested(db)).then(() => (ready = true));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ready).toBe(false);
+
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready).toBe(true);
+      expect(isClearRequested()).toBe(false);
+    });
+
+    it('a clear that hangs (another tab holds the database): the app goes on after a few seconds, and the next load retries', async () => {
+      firestore.clearIndexedDbPersistence.mockReturnValue(never());
+      requestLocalDataClear();
+
+      let ready = false;
+      void Promise.resolve(clearLocalDataIfRequested(db)).then(() => (ready = true));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ready).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ready).toBe(true);
+      expect(isClearRequested()).toBe(true);
     });
 
     it('keeping the data (the user chose to) touches neither', () => {
       recordEntry('u1', journaled());
-      stashUnsaved([{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
+      stashUnsaved('u1', [{ noteId: 'n1', title: 'קניות', content: 'חלב' }]);
       clearLocalDataIfRequested(db);
       expect(getEntry('u1', 'n1')).not.toBeNull();
-      expect(readStash()).toHaveLength(1);
+      expect(readStash('u1')).toHaveLength(1);
     });
   });
 });

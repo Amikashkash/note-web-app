@@ -52,7 +52,15 @@ interface NoteViewProps {
   categories?: Array<{ id: string; name: string; icon: string; isSensitive?: boolean; isReadOnly?: boolean }>;
 }
 
-export const NoteView: React.FC<NoteViewProps> = ({
+/**
+ * עורך אחד לכל פתק (v1.44.5): `key` לפי המזהה. פתק אחר שנפתח באותו מקום
+ * (קישור לפתק מתוך פתק) מפרק את העורך הקודם, והפירוק שומר מיד את מה
+ * שעוד ממתין, לפתק שבו נכתב (`useDebouncedPatch`). בלי זה אותו עורך
+ * המשיך עם הפתק החדש, ושמירה ממתינה יכלה להיכתב אליו או להיעלם.
+ */
+export const NoteView: React.FC<NoteViewProps> = (props) => <NoteEditor key={props.note.id} {...props} />;
+
+const NoteEditor: React.FC<NoteViewProps> = ({
   note,
   onClose,
   onDelete,
