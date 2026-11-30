@@ -132,7 +132,7 @@ export const useNoteSync = (note: Note): NoteSync => {
     const noteId = noteRef.current.id;
     const journaled = uid ? getEntry(uid, noteId) : null;
     if (journaled && journaled.text.title === draft.title && journaled.text.content === draft.content) return;
-    holdUnsaved({ noteId, title: draft.title, content: draft.content });
+    holdUnsaved(uid, { noteId, title: draft.title, content: draft.content });
   }, [uid, holdUnsaved]);
 
   const save = useCallback(

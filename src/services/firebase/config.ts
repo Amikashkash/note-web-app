@@ -51,6 +51,7 @@ const uninitialized = <T extends object>(serviceName: string): T =>
     },
   });
 
+let localDataReady: Promise<void> = Promise.resolve();
 let app: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
@@ -91,7 +92,7 @@ if (isFirebaseConfigured) {
   }
 
   // לפני כל שימוש אחר ב-db (ואחרי ה-emulator): מחיקה שלא הסתיימה בהתנתקות הקודמת
-  clearLocalDataIfRequested(dbInstance);
+  localDataReady = clearLocalDataIfRequested(dbInstance);
 } else {
   console.error(
     [
@@ -117,6 +118,12 @@ export const vapidKey: string = import.meta.env.VITE_FIREBASE_VAPID_KEY ?? '';
 export const isPushConfigured = isFirebaseConfigured && vapidKey.length > 0;
 
 export const auth: Auth = authInstance ?? uninitialized<Auth>('Auth');
+/**
+ * מחיקה מקומית שנשארה מההתנתקות הקודמת (`localData.ts`). `main.tsx` מציג את
+ * האפליקציה רק אחריה. לא נדחה: כישלון נרשם, והדגל נשאר לטעינה הבאה.
+ */
+export { localDataReady };
+
 export const db: Firestore = dbInstance ?? uninitialized<Firestore>('Firestore');
 export const storage: FirebaseStorage =
   storageInstance ?? uninitialized<FirebaseStorage>('Storage');

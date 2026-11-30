@@ -15,6 +15,7 @@ import { useAppVersionStore, type UnsavedText } from '@/store/appVersionStore';
 import { WRITES_BLOCKED_MESSAGE } from '@/services/api/writeGate';
 import { logger } from '@/utils/logger';
 import { clearStash, readStash, stashUnsaved } from '@/utils/unsavedStash';
+import { useAuthStore } from '@/store/authStore';
 
 const copyText = async (text: string, fallback: HTMLTextAreaElement | null): Promise<boolean> => {
   try {
@@ -66,9 +67,9 @@ export const UnsavedList: React.FC<{ entries: UnsavedText[] }> = ({ entries }) =
 );
 
 /** טעינה מחדש לגרסה החדשה: קודם שומרים בצד את מה שלא נשמר */
-const refreshToNewVersion = async (unsaved: UnsavedText[]) => {
+const refreshToNewVersion = async (uid: string | undefined, unsaved: UnsavedText[]) => {
   // כבר נשמר כשנעצר; שוב ליתר ביטחון
-  stashUnsaved(unsaved);
+  if (uid) stashUnsaved(uid, unsaved);
   try {
     // מבקשים מה-Service Worker לבדוק עדכון לפני הטעינה, עם תקרת זמן
     const registration = await navigator.serviceWorker?.getRegistration();
@@ -82,6 +83,7 @@ const refreshToNewVersion = async (unsaved: UnsavedText[]) => {
 export const UpdateRequired: React.FC = () => {
   const blocked = useAppVersionStore((state) => state.writesBlocked);
   const unsaved = Object.values(useAppVersionStore((state) => state.unsaved));
+  const uid = useAuthStore((state) => state.user?.uid);
   const [showUnsaved, setShowUnsaved] = useState(false);
 
   if (!blocked) return null;
@@ -102,7 +104,7 @@ export const UpdateRequired: React.FC = () => {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => void refreshToNewVersion(unsaved)}
+            onClick={() => void refreshToNewVersion(uid, unsaved)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand text-white text-sm font-medium"
           >
             <RefreshCw size={16} strokeWidth={2} />
@@ -126,13 +128,16 @@ export const UpdateRequired: React.FC = () => {
 
 /** אחרי הרענון: הטקסט ששמרנו בצד לפני הטעינה, להעתקה. לא נשמר לפתק אוטומטית */
 export const RecoveredText: React.FC = () => {
-  const [entries, setEntries] = useState<UnsavedText[]>(readStash);
+  // רק של המשתמש המחובר (v1.44.5). לפני שהוא ידוע - כלום
+  const uid = useAuthStore((state) => state.user?.uid);
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const entries = uid && dismissedFor !== uid ? readStash(uid) : [];
 
-  if (entries.length === 0) return null;
+  if (!uid || entries.length === 0) return null;
 
   const dismiss = () => {
-    clearStash();
-    setEntries([]);
+    clearStash(uid);
+    setDismissedFor(uid);
   };
 
   return (
