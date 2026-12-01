@@ -18,6 +18,20 @@ interface ChangelogEntry {
 
 const changelog: ChangelogEntry[] = [
   {
+    version: '1.44.7',
+    date: 'נובמבר 2026',
+    changes: [
+      {
+        type: 'fix',
+        description: 'תזכורת למשימה שנדחתה, שהתאריך שלה נמחק או שסומנה בוצעה לא נשלחת במועד הישן',
+      },
+      {
+        type: 'fix',
+        description: 'התראה מציגה את שם הפתק ואת טקסט המשימה העדכניים, ופותחת את הקטגוריה שהפתק נמצא בה עכשיו',
+      },
+    ],
+  },
+  {
     version: '1.44.6',
     date: 'נובמבר 2026',
     changes: [
